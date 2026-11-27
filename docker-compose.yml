@@ -1,0 +1,20 @@
+services:
+  lego-advent:
+    build: .
+    container_name: lego-advent
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - lego-advent-data:/data
+    # Aucun port publié : Caddy (dans son propre conteneur) joint ce service
+    # par son nom, lego-advent:3000, via le réseau Docker partagé ci-dessous.
+    networks:
+      - caddy
+
+networks:
+  caddy:
+    external: true
+    name: ${CADDY_NETWORK:-proxy-network}
+
+volumes:
+  lego-advent-data:

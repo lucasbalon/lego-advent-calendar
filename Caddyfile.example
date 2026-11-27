@@ -1,0 +1,8 @@
+# Dans /docker/caddy/Caddyfile : faire pointer mamarmotte.duckdns.org vers le calendrier
+# (à la place de manyfold-app-1:3214), puis recharger Caddy :
+#   docker exec caddy caddy reload --config /etc/caddy/Caddyfile
+
+mamarmotte.duckdns.org {
+        encode zstd gzip
+        reverse_proxy lego-advent:3000
+}

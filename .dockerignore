@@ -1,0 +1,4 @@
+# Seuls le serveur et le site entrent dans l'image (surtout pas monet.pdf, 300 Mo).
+*
+!server/server.js
+!public/
