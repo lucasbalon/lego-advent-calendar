@@ -77,7 +77,7 @@
 
   /* ================= État ================= */
   const state = {
-    unlockAll: store.get("unlockAll", false),
+    early: new Set(store.get("early", [])), // sachets ouverts en avance par l'admin
     opened: new Set(store.get("opened", [])),
     done: new Set(store.get("done", [])),
     pages: store.get("pages", {}),
@@ -86,13 +86,13 @@
   };
   const snapshot = () => ({
     opened: [...state.opened], done: [...state.done], pages: state.pages,
-    unlockAll: state.unlockAll, baseRev: state.rev,
+    early: [...state.early], baseRev: state.rev,
   });
   function saveLocal() {
     store.set("opened", [...state.opened]);
     store.set("done", [...state.done]);
     store.set("pages", state.pages);
-    store.set("unlockAll", state.unlockAll);
+    store.set("early", [...state.early]);
     store.set("rev", state.rev);
     store.set("dirty", state.dirty);
   }
@@ -104,7 +104,8 @@
   }
 
   /* ================= Synchronisation (API sur le VPS) ================= */
-  const sync = { loggedIn: false, timer: null, chain: Promise.resolve() };
+  // force : la prochaine version envoyée écrase celle du serveur (actions admin)
+  const sync = { loggedIn: false, timer: null, chain: Promise.resolve(), force: false };
   const syncEnabled = () => sync.loggedIn;
 
   function setSyncStatus(kind) {
@@ -147,7 +148,7 @@
     state.opened = new Set(remote.opened || []);
     state.done = new Set(remote.done || []);
     state.pages = remote.pages || {};
-    state.unlockAll = remote.unlockAll === true;
+    state.early = new Set(remote.early || []);
     state.rev = Number(remote.rev) || 0;
     state.dirty = false;
     saveLocal();
@@ -181,9 +182,14 @@
   async function pushNow() {
     for (let attempt = 0; state.dirty && attempt < 3; attempt++) {
       const { status, data } = await api("PUT", snapshot());
-      if (status === 409) { mergeRemote(data); continue; }
+      if (status === 409) {
+        if (sync.force) state.rev = Number(data.rev) || 0; // on garde la version locale telle quelle
+        else mergeRemote(data);
+        continue;
+      }
       state.rev = data.rev;
       state.dirty = false;
+      sync.force = false;
       saveLocal();
     }
     setSyncStatus("ok");
@@ -196,13 +202,15 @@
       const { data } = await api("GET");
       const remoteRev = Number(data.rev) || 0;
       if (remoteRev !== state.rev) {
-        if (state.dirty) mergeRemote(data); else applyRemote(data);
+        if (!state.dirty) applyRemote(data);
+        else if (sync.force) state.rev = remoteRev;
+        else mergeRemote(data);
       }
       if (state.dirty) await pushNow();
       setSyncStatus("ok");
     });
   }
-  const isUnlocked = (day) => state.unlockAll || day <= daysReleased();
+  const isUnlocked = (day) => state.early.has(day) || day <= daysReleased();
   const bonusUnlocked = () => isUnlocked(25);
 
   /* ================= Grille : 25 sachets kraft ================= */
@@ -224,7 +232,9 @@
   function buildGrid() {
     const grid = $("grid");
     grid.innerHTML = "";
-    for (const day of GRID_ORDER) {
+    const sorted = store.get("order", "shuffled") === "sorted";
+    document.querySelectorAll(".order-switch .pill").forEach((b) => b.setAttribute("aria-pressed", String((b.dataset.order === "sorted") === sorted)));
+    for (const day of sorted ? range(1, 25) : GRID_ORDER) {
       const rnd = seeded(day * 53);
       const btn = document.createElement("button");
       btn.type = "button";
@@ -277,7 +287,7 @@
     } else {
       msg.textContent = "Bonne construction.";
     }
-    $("mode-msg").hidden = !state.unlockAll;
+    $("mode-msg").hidden = !isAdmin();
 
     // Progression
     const n = state.done.size;
@@ -291,7 +301,8 @@
       ? "La préface et l'inventaire des pièces."
       : "S'ouvre le 25 décembre.";
 
-    $("unlock-btn").textContent = state.unlockAll ? "Reverrouiller les sachets" : "Code secret";
+    $("unlock-btn").textContent = isAdmin() ? "Gérer les sachets" : "Code secret";
+    if (!$("admin").hidden) renderAdmin();
   }
 
   function onCellClick(day, cell) {
@@ -332,8 +343,86 @@
     }
   }
 
-  /* ================= Visionneuse ================= */
+  /* ================= Visionneuse : livre, glisser, zoom ================= */
   const viewer = { pages: [], index: 0, day: null };
+  const PAGE_RATIO = 1600 / 1138;   // proportions des images de la notice
+  const TURN_MAX = 100;             // angle (degrés) où la feuille a disparu
+  const book = {};                  // éléments du livre, créés par buildBook()
+  const geo = { left: 0, top: 0, w: 0, h: 0, sw: 0, sh: 0 };
+  const zoom = { s: 1, x: 0, y: 0 };
+  let turn = null;                  // feuille en train de tourner
+  let savedScrollY = 0;
+
+  function buildBook() {
+    const el = document.createElement("div");
+    el.className = "book";
+    el.innerHTML = `
+      <div class="leaf leaf-base"><img id="page-img" alt="" draggable="false"><span class="leaf-shadow"></span></div>
+      <div class="leaf leaf-turn" hidden><img alt="" draggable="false"><span class="leaf-shade"></span></div>`;
+    $("stage-inner").appendChild(el);
+    book.el = el;
+    book.baseImg = el.querySelector(".leaf-base img");
+    book.baseShadow = el.querySelector(".leaf-shadow");
+    book.turnLeaf = el.querySelector(".leaf-turn");
+    book.turnImg = el.querySelector(".leaf-turn img");
+    book.turnShade = el.querySelector(".leaf-shade");
+  }
+
+  // Place le livre au centre de la scène, à la taille de la page.
+  function layoutBook() {
+    const r = $("stage").getBoundingClientRect();
+    const pad = 8;
+    geo.sw = r.width; geo.sh = r.height;
+    geo.w = Math.max(10, Math.min(r.width - 2 * pad, (r.height - 2 * pad) * PAGE_RATIO));
+    geo.h = geo.w / PAGE_RATIO;
+    geo.left = (r.width - geo.w) / 2;
+    geo.top = (r.height - geo.h) / 2;
+    Object.assign(book.el.style, { left: geo.left + "px", top: geo.top + "px", width: geo.w + "px", height: geo.h + "px" });
+    clampZoom(); applyZoom(false);
+  }
+
+  /* ---- zoom ---- */
+  function applyZoom(animated) {
+    book.el.classList.toggle("is-animating", animated);
+    book.el.style.transform = `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.s})`;
+    $("stage").classList.toggle("zoomed", zoom.s > 1.01);
+  }
+  // Garde la page zoomée dans la scène (ou centrée si elle est plus petite).
+  function clampZoom() {
+    const fit = (size, stage, origin, v) => {
+      const scaled = size * zoom.s;
+      if (scaled <= stage) return (stage - scaled) / 2 - origin;
+      return Math.min(-origin, Math.max(stage - scaled - origin, v));
+    };
+    zoom.x = fit(geo.w, geo.sw, geo.left, zoom.x);
+    zoom.y = fit(geo.h, geo.sh, geo.top, zoom.y);
+  }
+  // Zoome à l'échelle s en gardant le point (px, py) de la scène immobile.
+  function zoomAt(s, px, py, base = { ...zoom }) {
+    const ns = Math.min(4, Math.max(1, s));
+    const bx = (px - geo.left - base.x) / base.s;
+    const by = (py - geo.top - base.y) / base.s;
+    zoom.s = ns;
+    zoom.x = px - geo.left - bx * ns;
+    zoom.y = py - geo.top - by * ns;
+    clampZoom();
+  }
+  function resetZoom(animated) {
+    zoom.s = 1; zoom.x = 0; zoom.y = 0;
+    applyZoom(animated);
+  }
+
+  /* ---- verrouillage du défilement derrière la visionneuse ---- */
+  function lockScroll() {
+    savedScrollY = window.scrollY;
+    Object.assign(document.body.style, { position: "fixed", top: `-${savedScrollY}px`, left: "0", right: "0" });
+    document.documentElement.classList.add("no-scroll");
+  }
+  function unlockScroll() {
+    Object.assign(document.body.style, { position: "", top: "", left: "", right: "" });
+    document.documentElement.classList.remove("no-scroll");
+    window.scrollTo(0, savedScrollY);
+  }
 
   function openViewer(day) {
     viewer.day = day;
@@ -351,10 +440,12 @@
       $("done-btn").hidden = false;
     }
     updateDoneBtn();
+    lockScroll();
     $("viewer").hidden = false;
-    document.body.style.overflow = "hidden";
-    setZoom(false);
-    showPage(0);
+    cancelTurn();
+    layoutBook();
+    resetZoom(false);
+    renderPage();
     const portrait = window.matchMedia("(orientation: portrait) and (max-width: 700px)").matches;
     $("rotate-hint").hidden = !portrait || store.get("hintSeen", false);
     if (portrait) setTimeout(() => { $("rotate-hint").hidden = true; store.set("hintSeen", true); }, 5000);
@@ -362,15 +453,16 @@
   }
 
   function closeViewer() {
+    cancelTurn();
     $("viewer").hidden = true;
-    document.body.style.overflow = "";
+    unlockScroll();
     refresh();
     const cell = document.querySelector(`.cell[data-day="${viewer.day}"]`);
-    (cell || $("bonus")).focus();
+    (cell || $("bonus")).focus({ preventScroll: true });
   }
 
-  function showPage(dir) {
-    const img = $("page-img");
+  // Affiche la page courante sur la feuille du dessous et met à jour le reste.
+  function renderPage() {
     const n = viewer.pages[viewer.index];
     const loader = $("loader");
     const src = pageSrc(n);
@@ -378,28 +470,15 @@
       state.pages[viewer.day] = viewer.index;
       save();
     }
-
-    const apply = () => {
-      img.src = src;
-      img.alt = `Notice, page ${viewer.index + 1} sur ${viewer.pages.length}`;
-      // petit glissement d'entrée, l'image reste visible sans animation
-      if (dir && !reduceMotion && img.animate) {
-        img.animate([{ opacity: 0, transform: `translateX(${dir > 0 ? 36 : -36}px)` }, { opacity: 1, transform: "none" }],
-          { duration: 220, easing: "cubic-bezier(0.22, 1, 0.36, 1)" });
-      }
-    };
-    const pre = new Image();
-    let loaded = false;
-    const loadingTimer = setTimeout(() => { if (!loaded) loader.classList.add("on"); }, 150);
-    pre.onload = pre.onerror = () => {
-      loaded = true; clearTimeout(loadingTimer); loader.classList.remove("on");
-      if (viewer.pages[viewer.index] !== n) return; // l'utilisateur a déjà changé de page
-      apply();
-    };
-    pre.src = src;
-
-    // précharge les pages suivantes
-    [1, 2].forEach((k) => { const p = viewer.pages[viewer.index + k]; if (p) new Image().src = pageSrc(p); });
+    if (!book.baseImg.src.endsWith(src)) {
+      let loaded = false;
+      const t = setTimeout(() => { if (!loaded) loader.classList.add("on"); }, 150);
+      book.baseImg.onload = book.baseImg.onerror = () => { loaded = true; clearTimeout(t); loader.classList.remove("on"); };
+      book.baseImg.src = src;
+    }
+    book.baseImg.alt = `Notice, page ${viewer.index + 1} sur ${viewer.pages.length}`;
+    // précharge les pages voisines pour que la feuille suivante soit prête
+    [-1, 1, 2].forEach((k) => { const p = viewer.pages[viewer.index + k]; if (p) new Image().src = pageSrc(p); });
 
     $("prev").disabled = viewer.index === 0;
     $("next").disabled = viewer.index === viewer.pages.length - 1;
@@ -407,12 +486,71 @@
     $("pager-fill").style.transform = `scaleX(${(viewer.index + 1) / viewer.pages.length})`;
   }
 
+  /* ---- tourner la page ----
+     Vers l'avant, la page courante pivote sur sa reliure (bord gauche) et dévoile
+     la suivante en dessous. Vers l'arrière, la page précédente revient se poser. */
+  function startTurn(dir) {
+    const target = viewer.index + dir;
+    if (target < 0 || target >= viewer.pages.length) return null;
+    const cur = pageSrc(viewer.pages[viewer.index]);
+    const other = pageSrc(viewer.pages[target]);
+    turn = { dir, target, angle: dir > 0 ? 0 : -TURN_MAX };
+    if (dir > 0) { book.turnImg.src = cur; book.baseImg.src = other; }
+    else book.turnImg.src = other;
+    book.turnLeaf.hidden = false;
+    book.el.classList.add("is-turning");
+    setTurnAngle(turn.angle, false);
+    return turn;
+  }
+
+  function setTurnAngle(angle, animated) {
+    const a = Math.max(-TURN_MAX, Math.min(0, angle));
+    turn.angle = a;
+    const k = Math.min(1, -a / 90);   // 0 à plat, 1 sur la tranche
+    book.turnLeaf.classList.toggle("is-animating", animated);
+    book.baseShadow.classList.toggle("is-animating", animated);
+    book.turnLeaf.style.transform = `rotateY(${a}deg)`;
+    book.turnShade.style.opacity = (k * .55).toFixed(3);
+    // ombre portée de la feuille sur la page du dessous, forte au début du mouvement
+    book.baseShadow.style.opacity = (Math.sin(k * Math.PI) * .45).toFixed(3);
+  }
+
+  // Termine (ou annule) le mouvement de la feuille en cours.
+  function finishTurn(complete) {
+    if (!turn) return;
+    const t = turn;
+    const done = () => {
+      if (turn !== t) return;
+      book.turnLeaf.hidden = true;
+      book.el.classList.remove("is-turning");
+      book.baseShadow.style.opacity = 0;
+      turn = null;
+      if (complete) viewer.index = t.target;
+      else if (t.dir > 0) book.baseImg.src = pageSrc(viewer.pages[viewer.index]);
+      renderPage();
+    };
+    if (reduceMotion) { done(); return; }
+    const end = complete ? (t.dir > 0 ? -TURN_MAX : 0) : (t.dir > 0 ? 0 : -TURN_MAX);
+    setTurnAngle(end, true);
+    t.timer = setTimeout(done, 330);
+  }
+
+  function cancelTurn() {
+    if (!turn) return;
+    clearTimeout(turn.timer);
+    if (turn.dir > 0) book.baseImg.src = pageSrc(viewer.pages[viewer.index]);
+    book.turnLeaf.hidden = true;
+    book.el.classList.remove("is-turning");
+    book.baseShadow.style.opacity = 0;
+    turn = null;
+  }
+
+  // Boutons et clavier : la même feuille qui tourne, jouée d'un coup.
   function go(delta) {
-    const i = viewer.index + delta;
-    if (i < 0 || i >= viewer.pages.length) return;
-    viewer.index = i;
-    setZoom(false);
-    showPage(delta);
+    if (turn) return;
+    if (zoom.s > 1.01) resetZoom(true);
+    if (!startTurn(delta)) return;
+    requestAnimationFrame(() => requestAnimationFrame(() => finishTurn(true)));
   }
 
   function updateDoneBtn() {
@@ -433,57 +571,238 @@
     save(); updateDoneBtn();
   }
 
-  function setZoom(on, clientX, clientY) {
-    const stage = $("stage"), inner = $("stage-inner"), img = $("page-img");
-    if (on) {
-      const r = img.getBoundingClientRect();
-      const fx = clientX !== undefined ? (clientX - r.left) / r.width : .5;
-      const fy = clientY !== undefined ? (clientY - r.top) / r.height : .5;
-      stage.classList.add("zoomed");
-      requestAnimationFrame(() => {
-        inner.scrollLeft = fx * img.offsetWidth - inner.clientWidth / 2;
-        inner.scrollTop = fy * img.offsetHeight - inner.clientHeight / 2;
-      });
-    } else {
-      stage.classList.remove("zoomed");
-    }
-  }
-
+  /* ---- gestes : un doigt tourne la page (ou déplace la page zoomée),
+     deux doigts zooment, double-tape zoome ou dézoome ---- */
   function bindViewer() {
+    buildBook();
     $("viewer-close").addEventListener("click", closeViewer);
     $("prev").addEventListener("click", () => go(-1));
     $("next").addEventListener("click", () => go(1));
     $("done-btn").addEventListener("click", toggleDone);
+    window.addEventListener("resize", () => { if (!$("viewer").hidden) layoutBook(); });
 
     document.addEventListener("keydown", (e) => {
       if ($("viewer").hidden) return;
       if (e.key === "ArrowRight") go(1);
       else if (e.key === "ArrowLeft") go(-1);
-      else if (e.key === "Escape") { if ($("stage").classList.contains("zoomed")) setZoom(false); else closeViewer(); }
+      else if (e.key === "Escape") { if (zoom.s > 1.01) resetZoom(true); else closeViewer(); }
     });
 
-    // glisser au doigt + double-tape pour zoomer
     const stage = $("stage");
-    let start = null, lastTap = 0;
+    const pts = new Map();          // doigts posés : id -> {x, y}
+    let g = null;                   // geste en cours
+    let lastTap = { t: 0, x: 0, y: 0 };
+    const local = (e) => { const r = stage.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+    const single = (p) => ({ type: "pending", x0: p.x, y0: p.y, base: { ...zoom }, lastX: p.x, lastT: performance.now(), vx: 0 });
+
     stage.addEventListener("pointerdown", (e) => {
       if (e.target.closest(".nav")) return;
-      start = { x: e.clientX, y: e.clientY, t: Date.now() };
-    });
-    stage.addEventListener("pointerup", (e) => {
-      if (!start || e.target.closest(".nav")) return;
-      const dx = e.clientX - start.x, dy = e.clientY - start.y;
-      const zoomed = stage.classList.contains("zoomed");
-      if (!zoomed && Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.3) {
-        go(dx < 0 ? 1 : -1);
-      } else if (Math.abs(dx) < 10 && Math.abs(dy) < 10) {
-        const now = Date.now();
-        if (now - lastTap < 320) { setZoom(!zoomed, e.clientX, e.clientY); lastTap = 0; }
-        else lastTap = now;
+      stage.setPointerCapture(e.pointerId);
+      pts.set(e.pointerId, local(e));
+      if (pts.size === 2) {
+        // deux doigts : on abandonne une éventuelle page en cours et on zoome
+        if (turn) finishTurn(false);
+        book.el.classList.remove("is-animating");
+        const [a, b] = [...pts.values()];
+        g = { type: "pinch", d0: Math.hypot(a.x - b.x, a.y - b.y) || 1, base: { ...zoom }, mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } };
+      } else if (pts.size === 1) {
+        g = single(pts.get(e.pointerId));
       }
-      start = null;
     });
-    stage.addEventListener("pointercancel", () => { start = null; });
-    stage.addEventListener("dblclick", (e) => e.preventDefault());
+
+    stage.addEventListener("pointermove", (e) => {
+      if (!pts.has(e.pointerId) || !g) return;
+      const p = local(e);
+      pts.set(e.pointerId, p);
+      if (g.type === "pinch") {
+        if (pts.size < 2) return;
+        const [a, b] = [...pts.values()];
+        const d = Math.hypot(a.x - b.x, a.y - b.y);
+        const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+        zoomAt(g.base.s * d / g.d0, g.mid.x, g.mid.y, g.base);
+        // la page suit aussi le déplacement des deux doigts
+        zoom.x += mid.x - g.mid.x; zoom.y += mid.y - g.mid.y;
+        clampZoom(); applyZoom(false);
+        return;
+      }
+      const dx = p.x - g.x0, dy = p.y - g.y0;
+      const now = performance.now();
+      g.vx = (p.x - g.lastX) / Math.max(1, now - g.lastT);
+      g.lastX = p.x; g.lastT = now;
+      if (g.type === "pending") {
+        if (Math.hypot(dx, dy) < 8) return;
+        if (zoom.s > 1.01) g.type = "pan";
+        else if (Math.abs(dx) > Math.abs(dy) && !turn) g.type = startTurn(dx < 0 ? 1 : -1) ? "turn" : "edge";
+        else g.type = "none";
+      }
+      if (g.type === "pan") {
+        zoom.x = g.base.x + dx; zoom.y = g.base.y + dy;
+        clampZoom(); applyZoom(false);
+      } else if (g.type === "turn" && turn) {
+        const prog = Math.min(1, Math.abs(dx) / (geo.w * .85));
+        setTurnAngle(turn.dir > 0 ? -prog * TURN_MAX : -TURN_MAX + prog * TURN_MAX, false);
+      } else if (g.type === "edge") {
+        // première ou dernière page : petite résistance élastique
+        book.el.style.transform = `translate(${dx * .15}px, 0)`;
+      }
+    });
+
+    const end = (e) => {
+      if (!pts.has(e.pointerId)) return;
+      const p = pts.get(e.pointerId);
+      pts.delete(e.pointerId);
+      if (!g) return;
+      if (g.type === "pinch") {
+        if (pts.size === 1) {
+          // un doigt reste posé : il continue en déplacement
+          g = single([...pts.values()][0]);
+          g.type = zoom.s > 1.01 ? "pan" : "none";
+        } else {
+          if (zoom.s < 1.05) resetZoom(true);
+          g = null;
+        }
+        return;
+      }
+      if (pts.size > 0) return;
+      if (g.type === "turn" && turn) {
+        const dx = p.x - g.x0;
+        const prog = Math.abs(dx) / (geo.w * .85);
+        const fling = Math.abs(g.vx) > .45 && Math.sign(g.vx) === Math.sign(dx);
+        finishTurn(prog > .28 || fling);
+      } else if (g.type === "edge") {
+        applyZoom(true);
+      } else if (g.type === "pending" && e.type === "pointerup") {
+        // tape : un double-tape zoome ou dézoome
+        const now = performance.now();
+        if (now - lastTap.t < 300 && Math.hypot(p.x - lastTap.x, p.y - lastTap.y) < 30) {
+          if (zoom.s > 1.01) resetZoom(true);
+          else { zoomAt(2.5, p.x, p.y); applyZoom(true); }
+          lastTap.t = 0;
+        } else lastTap = { t: now, x: p.x, y: p.y };
+      }
+      g = null;
+    };
+    stage.addEventListener("pointerup", end);
+    stage.addEventListener("pointercancel", end);
+
+    // molette (PC) : zoom autour du curseur
+    stage.addEventListener("wheel", (e) => {
+      e.preventDefault();
+      const p = local(e);
+      zoomAt(zoom.s * Math.exp(-e.deltaY * .0015), p.x, p.y);
+      if (zoom.s < 1.02) resetZoom(false); else applyZoom(false);
+    }, { passive: false });
+
+    // Safari iOS : empêche le zoom de toute la page pendant le pincement
+    ["gesturestart", "gesturechange"].forEach((t) => $("viewer").addEventListener(t, (e) => e.preventDefault()));
+  }
+
+  /* ================= Mode admin (après le code secret) ================= */
+  // Le mode admin reste sur cet appareil ; ses actions modifient la progression synchronisée.
+  const isAdmin = () => store.get("admin", false) === true;
+
+  function dayStatus(day) {
+    if (state.done.has(day)) return "terminé";
+    if (state.opened.has(day)) return "ouvert";
+    if (day <= daysReleased()) return "disponible, pas encore ouvert";
+    if (state.early.has(day)) return "débloqué en avance";
+    return `verrouillé jusqu’au ${day} décembre`;
+  }
+
+  function renderAdmin() {
+    const list = $("admin-list");
+    list.innerHTML = "";
+    for (let day = 1; day <= 25; day++) {
+      const li = document.createElement("li");
+      li.className = "admin-row";
+      const released = day <= daysReleased();
+      const actions = [];
+      if (!released && !state.opened.has(day)) {
+        actions.push(state.early.has(day)
+          ? `<button type="button" class="btn btn--small" data-act="unearly" data-day="${day}">Annuler l’avance</button>`
+          : `<button type="button" class="btn btn--small" data-act="early" data-day="${day}">Ouvrir en avance</button>`);
+      }
+      if (state.opened.has(day) || state.done.has(day)) {
+        actions.push(`<button type="button" class="btn btn--small" data-act="close" data-day="${day}">Refermer</button>`);
+      }
+      li.innerHTML = `
+        <span class="admin-num">${day}</span>
+        <span class="admin-info"><strong>Sachet ${day}</strong><span>${bagPages(day).length} pages, ${dayStatus(day)}</span></span>
+        <span class="admin-actions">${actions.join("")}</span>`;
+      li.classList.toggle("is-open", state.opened.has(day));
+      list.appendChild(li);
+    }
+    $("admin-unearly-all").hidden = state.early.size === 0;
+  }
+
+  function openAdmin() {
+    $("admin-confirm").hidden = true;
+    renderAdmin();
+    $("admin").hidden = false;
+    $("admin-close").focus();
+  }
+  function closeAdmin() {
+    $("admin").hidden = true;
+    $("unlock-btn").focus();
+  }
+
+  function adminSave() {
+    sync.force = true;
+    save();
+  }
+
+  // Referme un sachet comme s'il n'avait jamais été ouvert.
+  function closeBag(day) {
+    state.opened.delete(day);
+    state.done.delete(day);
+    state.early.delete(day);
+    delete state.pages[day];
+  }
+
+  function bindAdmin() {
+    $("admin-close").addEventListener("click", closeAdmin);
+    $("admin").addEventListener("click", (e) => { if (e.target.id === "admin") closeAdmin(); });
+    document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("admin").hidden) closeAdmin(); });
+
+    $("admin-list").addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-act]");
+      if (!btn) return;
+      const day = Number(btn.dataset.day);
+      if (btn.dataset.act === "early") { state.early.add(day); toast(`Le sachet ${day} est débloqué.`); }
+      else if (btn.dataset.act === "unearly") { state.early.delete(day); toast(`Le sachet ${day} attend de nouveau son jour.`); }
+      else if (btn.dataset.act === "close") { closeBag(day); toast(`Le sachet ${day} est refermé.`); }
+      adminSave(); refresh(); renderAdmin();
+    });
+
+    $("admin-early-all").addEventListener("click", () => {
+      for (let d = 1; d <= 25; d++) state.early.add(d);
+      adminSave(); refresh(); renderAdmin();
+      toast("Tous les sachets sont débloqués.");
+    });
+    $("admin-unearly-all").addEventListener("click", () => {
+      state.early.clear();
+      adminSave(); refresh(); renderAdmin();
+      toast("Les sachets suivent de nouveau le calendrier.");
+    });
+
+    $("admin-reset").addEventListener("click", () => {
+      $("admin-confirm").hidden = false;
+      $("admin-confirm-no").focus();
+    });
+    $("admin-confirm-no").addEventListener("click", () => { $("admin-confirm").hidden = true; });
+    $("admin-confirm-yes").addEventListener("click", () => {
+      state.opened.clear(); state.done.clear(); state.early.clear(); state.pages = {};
+      adminSave(); refresh(); renderAdmin();
+      $("admin-confirm").hidden = true;
+      toast("Tout est remis à zéro.");
+    });
+
+    $("admin-exit").addEventListener("click", () => {
+      store.set("admin", false);
+      closeAdmin();
+      refresh();
+      toast("Mode admin quitté.");
+    });
   }
 
   /* ================= Mot de passe & code ================= */
@@ -519,11 +838,7 @@
     });
 
     $("unlock-btn").addEventListener("click", () => {
-      if (state.unlockAll) {
-        state.unlockAll = false; save(); refresh();
-        toast("Les sachets suivent à nouveau le calendrier.");
-        return;
-      }
+      if (isAdmin()) { openAdmin(); return; }
       $("unlock-input").value = ""; $("unlock-error").textContent = "";
       $("unlock").hidden = false;
       $("unlock-input").focus();
@@ -535,10 +850,10 @@
       let status = 0;
       try { ({ status } = await request("unlock", "POST", { code: $("unlock-input").value })); } catch { /* réseau */ }
       if (status === 200) {
-        state.unlockAll = true; save();
+        store.set("admin", true);
         $("unlock").hidden = true;
         refresh();
-        toast("Tous les sachets sont débloqués.");
+        openAdmin();
       } else if (status === 401) {
         sessionExpired();
       } else {
@@ -551,6 +866,7 @@
     $("app").hidden = true;
     $("viewer").hidden = true;
     $("unlock").hidden = true;
+    $("admin").hidden = true;
     $("gate").hidden = false;
     $("gate-error").textContent = message || "";
     $("gate-input").focus();
@@ -583,13 +899,13 @@
   }
 
   function init() {
-    // l'image de la visionneuse est créée ici : sa source dépend de la page ouverte
-    const pageImg = document.createElement("img");
-    pageImg.id = "page-img";
-    pageImg.alt = "";
-    $("stage-inner").appendChild(pageImg);
 
     bindViewer();
+    bindAdmin();
+    document.querySelectorAll(".order-switch .pill").forEach((b) => b.addEventListener("click", () => {
+      store.set("order", b.dataset.order);
+      buildGrid();
+    }));
     bindAuth(enter);
     $("bonus").addEventListener("click", () => {
       if (bonusUnlocked()) openViewer("bonus");

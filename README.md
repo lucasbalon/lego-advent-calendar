@@ -53,6 +53,18 @@ Pour mettre à jour après un `git pull` : `docker compose up -d --build`. La pr
 - `BONUS_PAGES` : préface, aperçus et inventaire, révélés le 25.
 - `GRID_ORDER` : ordre des cases dans la grille.
 
+## Mode admin
+
+« Code secret », en bas de page, active le mode admin sur l’appareil. Le lien devient alors « Gérer les sachets ». Depuis ce panneau, on peut :
+
+- ouvrir un sachet en avance, ou annuler l’avance ;
+- refermer un sachet comme s’il n’avait jamais été ouvert : il redevient non ouvert et non terminé, et repart à la première page ;
+- tout débloquer, annuler toutes les avances, ou tout remettre à zéro (avec une confirmation).
+
+Les actions admin sont synchronisées et l’emportent sur les autres appareils. En dernier recours, on peut aussi tout effacer côté serveur : `docker exec lego-advent rm /data/progress.json`.
+
+Le bouton « Mélangés / Dans l’ordre » au-dessus de la grille est un réglage propre à chaque appareil.
+
 ## Synchronisation
 
 La progression (cases ouvertes, sachets terminés, page en cours, mode atelier) est enregistrée sur le serveur et dans le navigateur. Le site récupère les changements faits ailleurs au retour sur l'onglet, à chaque minute et au retour du réseau.

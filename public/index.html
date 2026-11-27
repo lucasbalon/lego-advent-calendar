@@ -33,13 +33,20 @@
       </div>
       <div class="status sheet-card">
         <p id="today-msg" class="today-msg"></p>
-        <p id="mode-msg" class="mode-msg" hidden>Code secret actif : tous les sachets sont débloqués.</p>
+        <p id="mode-msg" class="mode-msg" hidden>Mode admin actif sur cet appareil.</p>
         <div class="progress">
           <div class="progress-bar"><span id="progress-fill"></span></div>
           <p id="progress-text" class="muted"></p>
         </div>
       </div>
     </header>
+
+    <div class="grid-tools">
+      <div class="order-switch" role="group" aria-label="Ordre des sachets">
+        <button type="button" class="pill" data-order="shuffled" aria-pressed="true">Mélangés</button>
+        <button type="button" class="pill" data-order="sorted" aria-pressed="false">Dans l’ordre</button>
+      </div>
+    </div>
 
     <section id="grid" class="grid" aria-label="Les 25 sachets"></section>
 
@@ -64,14 +71,38 @@
   <div id="unlock" class="modal" hidden>
     <form id="unlock-form" class="sheet-card gate-card" autocomplete="off">
       <h2>Code secret</h2>
-      <p id="unlock-desc" class="muted">Il débloque tous les sachets, même ceux des jours à venir.</p>
+      <p id="unlock-desc" class="muted">Il ouvre le mode admin : ouvrir un sachet en avance, en refermer un, tout remettre à zéro.</p>
       <input id="unlock-input" type="password" placeholder="Code" aria-label="Code">
       <p id="unlock-error" class="form-error" role="alert"></p>
       <div class="row">
         <button type="button" id="unlock-cancel" class="btn">Annuler</button>
-        <button type="submit" id="unlock-submit" class="btn btn--primary">Débloquer</button>
+        <button type="submit" id="unlock-submit" class="btn btn--primary">Valider</button>
       </div>
     </form>
+  </div>
+
+  <!-- Mode admin -->
+  <div id="admin" class="modal" hidden>
+    <div class="sheet-card admin-card" role="dialog" aria-modal="true" aria-labelledby="admin-title">
+      <div class="admin-head">
+        <h2 id="admin-title">Gérer les sachets</h2>
+        <button type="button" id="admin-close" class="btn btn--small">Fermer</button>
+      </div>
+      <ul id="admin-list" class="admin-list"></ul>
+      <div class="admin-foot">
+        <button type="button" id="admin-early-all" class="btn btn--small">Tout débloquer</button>
+        <button type="button" id="admin-unearly-all" class="btn btn--small">Annuler les avances</button>
+        <button type="button" id="admin-reset" class="btn btn--small btn--danger">Tout remettre à zéro</button>
+        <button type="button" id="admin-exit" class="link">Quitter le mode admin</button>
+      </div>
+      <div id="admin-confirm" class="admin-confirm" role="alertdialog" aria-labelledby="admin-confirm-text" hidden>
+        <p id="admin-confirm-text">Tout remettre à zéro ? Les sachets ouverts, terminés et débloqués en avance seront effacés sur tous tes appareils.</p>
+        <div class="row">
+          <button type="button" id="admin-confirm-no" class="btn btn--small">Annuler</button>
+          <button type="button" id="admin-confirm-yes" class="btn btn--small btn--danger">Remettre à zéro</button>
+        </div>
+      </div>
+    </div>
   </div>
 
   <!-- Visionneuse -->

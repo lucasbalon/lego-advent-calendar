@@ -14,6 +14,8 @@
   --color-kraft-crimp: oklch(52% 0.08 56);
   --color-sand-lo: oklch(72% 0.07 74);
   --color-mouth: oklch(26% 0.03 60);
+  --color-danger-edge: oklch(55% 0.19 24);
+  --color-notice: oklch(62% 0.012 240);
   --color-paper-ink: oklch(97% 0.012 95);
   --app-width: 1000px;
   --mask-on: #000;
@@ -63,6 +65,7 @@ button { color: inherit; cursor: pointer; }
 
 .icon-btn {
   width: 48px; height: 48px; flex: none;
+  display: grid; place-items: center; padding: 0;
   border: 0; border-radius: 50%;
   background: color-mix(in oklab, var(--color-paper-ink) 14%, transparent);
   color: var(--color-paper-ink); font-size: var(--text-lg);
@@ -331,19 +334,52 @@ button { color: inherit; cursor: pointer; }
 }
 .viewer-top h2 { font-size: var(--text-title); }
 .viewer-meta { font-size: var(--text-sm); color: color-mix(in oklab, var(--color-paper-ink) 70%, transparent); }
-.stage { position: relative; flex: 1; min-height: 0; overflow: hidden; touch-action: pan-y pinch-zoom; }
-.stage-inner { position: relative; width: 100%; height: 100%; overflow: hidden; }
-.stage-inner img {
-  position: absolute; inset: 0;
-  width: 100%; height: 100%;
-  max-width: none;
-  object-fit: contain;
-  user-select: none; -webkit-user-drag: none;
-  transition: opacity var(--dur-short) var(--ease-snap), transform var(--dur-short) var(--ease-snap);
+/* la page derrière ne bouge plus tant que la visionneuse est ouverte */
+.no-scroll, .no-scroll body { overflow: hidden; overscroll-behavior: none; }
+.viewer { touch-action: none; overscroll-behavior: contain; user-select: none; -webkit-user-select: none; }
+.stage { position: relative; flex: 1; min-height: 0; overflow: hidden; touch-action: none; cursor: grab; }
+.stage:active { cursor: grabbing; }
+.stage.zoomed { cursor: move; }
+.stage-inner { position: absolute; inset: 0; overflow: hidden; }
+
+/* le livre : une feuille posée, et une feuille qui tourne sur sa reliure (bord gauche) */
+.book {
+  position: absolute;
+  transform-origin: 0 0;
+  perspective: 2400px;
+  will-change: transform;
 }
-.stage.zoomed { touch-action: auto; }
-.stage.zoomed .stage-inner { overflow: auto; }
-.stage.zoomed .stage-inner img { position: static; width: 250%; height: auto; }
+.book.is-animating { transition: transform var(--dur-long) var(--ease-snap); }
+.leaf {
+  position: absolute; inset: 0;
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--color-notice);
+}
+.leaf img {
+  display: block;
+  width: 100%; height: 100%; max-width: none;
+  object-fit: contain;
+  pointer-events: none;
+  -webkit-user-drag: none;
+}
+.leaf-turn {
+  transform-origin: left center;
+  backface-visibility: hidden;
+  will-change: transform;
+  box-shadow: 0 0 24px color-mix(in oklab, var(--color-ink) 45%, transparent);
+}
+.leaf-turn.is-animating { transition: transform .33s cubic-bezier(0.3, 0.7, 0.3, 1); }
+.leaf-shade, .leaf-shadow {
+  position: absolute; inset: 0;
+  pointer-events: none;
+  opacity: 0;
+}
+/* la feuille s'assombrit en se levant */
+.leaf-shade { background: linear-gradient(90deg, color-mix(in oklab, var(--color-ink) 10%, transparent), var(--color-ink)); }
+/* son ombre tombe sur la page du dessous, près de la reliure */
+.leaf-shadow { background: linear-gradient(90deg, var(--color-ink), transparent 55%); }
+.leaf-turn.is-animating .leaf-shade, .leaf-shadow.is-animating { transition: opacity .33s cubic-bezier(0.3, 0.7, 0.3, 1); }
 .loader {
   position: absolute; left: 50%; top: 50%;
   width: 36px; height: 36px; translate: -50% -50%;
@@ -409,6 +445,92 @@ button { color: inherit; cursor: pointer; }
 .toast.show { opacity: 1; translate: 0 0; }
 /* dans la visionneuse, le message passe en haut pour ne pas cacher les boutons */
 .viewer:not([hidden]) ~ .toast { top: calc(var(--space-3xl) + env(safe-area-inset-top)); bottom: auto; }
+
+/* ---------- Petits boutons, bouton d'alerte ---------- */
+.btn--small { --edge: 4px; min-height: 40px; padding: 0 var(--space-md); font-size: var(--text-sm); }
+.btn--small:hover { --edge: 5px; }
+.btn--danger {
+  background: var(--grain), var(--color-accent-3);
+  color: var(--color-ink);
+  box-shadow: 0 var(--edge) 0 0 var(--color-danger-edge);
+}
+
+/* ---------- Ordre des sachets ---------- */
+.grid-tools { display: flex; justify-content: flex-end; margin-bottom: var(--space-md); }
+.order-switch {
+  display: inline-flex; gap: var(--space-2xs);
+  padding: var(--space-2xs);
+  border-radius: var(--radius-pill);
+  background: var(--grain), var(--color-paper-2);
+  box-shadow: inset 0 0 0 1px var(--color-rule);
+}
+.pill {
+  min-height: 40px; padding: 0 var(--space-md);
+  border: 0; border-radius: var(--radius-pill);
+  background: transparent; color: var(--color-ink-2);
+  font-size: var(--text-sm); font-weight: 600;
+  transition: background-color var(--dur-short) var(--ease-snap), color var(--dur-short) var(--ease-snap);
+}
+.pill:hover { background: var(--color-paper-3); }
+.pill[aria-pressed="true"] { background: var(--color-ink); color: var(--color-paper-ink); }
+.pill:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; transition: none; }
+
+/* ---------- Mode admin ---------- */
+.admin-card {
+  position: relative;
+  width: min(640px, 100%);
+  max-height: min(86dvh, 900px);
+  display: flex; flex-direction: column;
+  padding: var(--space-lg);
+  gap: var(--space-md);
+}
+.admin-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-md); }
+.admin-head h2 { font-size: var(--text-xl); }
+.admin-list {
+  list-style: none; margin: 0; padding: 0;
+  overflow-y: auto; overscroll-behavior: contain;
+  border-top: var(--rule-hair) solid var(--color-rule);
+  border-bottom: var(--rule-hair) solid var(--color-rule);
+}
+.admin-row {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) auto;
+  align-items: center; gap: var(--space-sm);
+  padding: var(--space-sm) var(--space-2xs);
+  border-bottom: var(--rule-hair) solid var(--color-rule);
+}
+.admin-row:last-child { border-bottom: 0; }
+.admin-num {
+  width: 44px; height: 44px;
+  display: grid; place-items: center;
+  border-radius: 12px;
+  background: var(--grain), var(--color-sand);
+  font-weight: 600; font-variant-numeric: tabular-nums;
+}
+.admin-row.is-open .admin-num { background: var(--grain), var(--color-kraft); color: var(--color-paper-ink); }
+.admin-info { display: grid; min-width: 0; }
+.admin-info span { font-size: var(--text-sm); color: var(--color-muted); }
+.admin-actions { display: flex; gap: var(--space-xs); flex-wrap: wrap; justify-content: flex-end; }
+.admin-foot { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-sm); }
+.admin-foot .link { margin-left: auto; }
+.admin-confirm {
+  position: absolute; inset: auto var(--space-md) var(--space-md);
+  display: grid; gap: var(--space-md);
+  padding: var(--space-lg);
+  border-radius: var(--radius-stock);
+  background: var(--grain), var(--color-ink);
+  color: var(--color-paper-ink);
+  box-shadow: var(--shadow-card);
+}
+
+@media (max-width: 640px) {
+  .grid-tools { justify-content: center; }
+  .admin-card { padding: var(--space-md); }
+  .admin-row { grid-template-columns: 40px minmax(0, 1fr); }
+  .admin-num { width: 40px; height: 40px; }
+  .admin-actions { grid-column: 2; justify-content: flex-start; }
+  .admin-foot .link { margin-left: 0; }
+}
 
 /* ---------- Petits écrans ---------- */
 @media (max-width: 640px) {

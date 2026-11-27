@@ -122,7 +122,7 @@ function sanitize(body) {
   }
   if (!Number.isInteger(body.baseRev) || body.baseRev < 0) return null;
   return {
-    data: { opened: days(body.opened), done: days(body.done), pages, unlockAll: body.unlockAll === true },
+    data: { opened: days(body.opened), done: days(body.done), pages, early: days(body.early) },
     baseRev: body.baseRev,
   };
 }
