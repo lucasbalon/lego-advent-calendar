@@ -1,0 +1,9 @@
+monet.pdf
+*.pdf
+__pycache__/
+.venv/
+venv/
+.env
+.idea/
+data/
+.hallmark/
