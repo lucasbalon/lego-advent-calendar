@@ -562,13 +562,128 @@
 
   function toggleDone() {
     const day = viewer.day;
-    if (state.done.has(day)) state.done.delete(day);
-    else {
-      state.done.add(day);
-      const n = state.done.size;
-      toast(n === 25 ? "Les 25 sachets sont terminés. Bravo !" : n === 1 ? "Bravo, premier sachet terminé." : `Bravo, ${n} sachets sur 25.`);
+    if (state.done.has(day)) {
+      state.done.delete(day);
+      save(); updateDoneBtn();
+      return;
     }
+    // sachet terminé : on referme la notice et on fête ça sur la grille
+    state.done.add(day);
     save(); updateDoneBtn();
+    const n = state.done.size;
+    setTimeout(() => {
+      closeViewer();
+      const cell = document.querySelector(`.cell[data-day="${day}"]`);
+      if (cell) {
+        cell.scrollIntoView({ block: "center", behavior: reduceMotion ? "auto" : "smooth" });
+        cell.classList.add("just-done");
+        setTimeout(() => cell.classList.remove("just-done"), 900);
+      }
+      setTimeout(() => {
+        if (n === 25) fireworks();
+        else if (cell) confetti(cell);
+      }, reduceMotion ? 0 : 350);
+      toast(n === 25 ? "Les 25 sachets sont terminés. Bravo !" : n === 1 ? "Bravo, premier sachet terminé." : `Bravo, ${n} sachets sur 25.`);
+    }, reduceMotion ? 0 : 280);
+  }
+
+  /* ---- fête : confettis de papier, feu d'artifice pour le dernier sachet ---- */
+  const themeColors = () => {
+    const cs = getComputedStyle(document.documentElement);
+    return ["--color-accent", "--color-accent-2", "--color-accent-3", "--color-mint", "--color-kraft-hi", "--color-card"]
+      .map((v) => cs.getPropertyValue(v).trim()).filter(Boolean);
+  };
+
+  // Lance une animation de particules sur un calque plein écran, puis le retire.
+  function particles(spawn, duration) {
+    if (reduceMotion) return;
+    const canvas = document.createElement("canvas");
+    canvas.className = "fx-layer";
+    canvas.setAttribute("aria-hidden", "true");
+    document.body.appendChild(canvas);
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = window.innerWidth, h = window.innerHeight;
+    canvas.width = w * dpr; canvas.height = h * dpr;
+    const ctx = canvas.getContext("2d");
+    ctx.scale(dpr, dpr);
+    const list = [];
+    const t0 = performance.now();
+    let last = t0;
+    const frame = (now) => {
+      const dt = Math.min(40, now - last) / 16.7;
+      last = now;
+      spawn(list, now - t0);
+      ctx.clearRect(0, 0, w, h);
+      for (let i = list.length - 1; i >= 0; i--) {
+        const p = list[i];
+        p.vx *= p.drag; p.vy = p.vy * p.drag + p.g * dt;
+        p.x += p.vx * dt; p.y += p.vy * dt;
+        p.rot += p.vr * dt; p.life -= dt;
+        if (p.life <= 0 || p.y > h + 40) { list.splice(i, 1); continue; }
+        ctx.save();
+        ctx.globalAlpha = Math.min(1, p.life / 25);
+        ctx.translate(p.x, p.y);
+        ctx.fillStyle = p.color;
+        if (p.spark) {
+          ctx.beginPath(); ctx.arc(0, 0, p.size, 0, Math.PI * 2); ctx.fill();
+        } else {
+          ctx.rotate(p.rot);
+          ctx.scale(1, Math.cos(p.rot * 1.7)); // le papier qui virevolte
+          ctx.fillRect(-p.size, -p.size * .6, p.size * 2, p.size * 1.2);
+        }
+        ctx.restore();
+      }
+      if (now - t0 < duration || list.length) requestAnimationFrame(frame);
+      else canvas.remove();
+    };
+    requestAnimationFrame(frame);
+  }
+
+  function confetti(el) {
+    const r = el.getBoundingClientRect();
+    const cx = r.left + r.width / 2, cy = r.top + r.height * .3;
+    const colors = themeColors();
+    let fired = false;
+    particles((list) => {
+      if (fired) return;
+      fired = true;
+      for (let i = 0; i < 90; i++) {
+        const a = -Math.PI / 2 + (Math.random() - .5) * 1.9;
+        const v = 6 + Math.random() * 9;
+        list.push({
+          x: cx + (Math.random() - .5) * r.width * .5, y: cy,
+          vx: Math.cos(a) * v, vy: Math.sin(a) * v,
+          g: .32, drag: .985, size: 3 + Math.random() * 4,
+          rot: Math.random() * 6, vr: (Math.random() - .5) * .4,
+          life: 90 + Math.random() * 50,
+          color: colors[i % colors.length],
+        });
+      }
+    }, 600);
+  }
+
+  function fireworks() {
+    const colors = themeColors();
+    const w = window.innerWidth, h = window.innerHeight;
+    const shots = Array.from({ length: 7 }, (_, i) => ({ at: i * 380, x: w * (.2 + Math.random() * .6), y: h * (.18 + Math.random() * .3), done: false }));
+    particles((list, t) => {
+      for (const s of shots) {
+        if (s.done || t < s.at) continue;
+        s.done = true;
+        const color = colors[(Math.random() * colors.length) | 0];
+        for (let i = 0; i < 70; i++) {
+          const a = (i / 70) * Math.PI * 2;
+          const v = 3 + Math.random() * 3.5;
+          list.push({ x: s.x, y: s.y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, g: .06, drag: .975, size: 2 + Math.random() * 1.5, rot: 0, vr: 0, life: 60 + Math.random() * 30, color, spark: true });
+        }
+      }
+      // et une pluie de confettis pour finir
+      if (t > 2400 && t < 2500) {
+        for (let i = 0; i < 120; i++) {
+          list.push({ x: Math.random() * w, y: -20 - Math.random() * 80, vx: (Math.random() - .5) * 2, vy: 2 + Math.random() * 3, g: .05, drag: .99, size: 3 + Math.random() * 4, rot: Math.random() * 6, vr: (Math.random() - .5) * .3, life: 200, color: colors[i % colors.length] });
+        }
+      }
+    }, 3000);
   }
 
   /* ---- gestes : un doigt tourne la page (ou déplace la page zoomée),

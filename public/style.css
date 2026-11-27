@@ -284,6 +284,15 @@ button { color: inherit; cursor: pointer; }
   100% { transform: translate(var(--dx), var(--dy)) rotate(var(--rot)); opacity: 0; }
 }
 
+/* fête quand un sachet est terminé */
+.fx-layer { position: fixed; inset: 0; width: 100%; height: 100%; z-index: var(--z-toast); pointer-events: none; }
+.cell.just-done .sticker { animation: sticker-pop .6s var(--ease-spring); }
+@keyframes sticker-pop {
+  0% { scale: .3; opacity: 0; }
+  60% { scale: 1.35; opacity: 1; }
+  100% { scale: 1; }
+}
+
 /* ---------- Bonus : feuille d'encre déchirée ---------- */
 .bonus-band {
   margin-top: var(--space-2xl);
